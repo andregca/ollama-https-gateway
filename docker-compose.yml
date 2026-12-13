@@ -58,6 +58,7 @@ services:
       - DISABLE_THINKING=true
     volumes:
       - ./model_injector.py:/app/model_injector.py:ro
+      - ./logs:/app/logs
     working_dir: /app
     command: ["sh", "-c", "pip install --no-cache-dir -q aiohttp && python model_injector.py"]
     networks:

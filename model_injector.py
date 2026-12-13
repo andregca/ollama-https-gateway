@@ -1,20 +1,72 @@
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 import os
+import time
 from aiohttp import web, ClientSession, ClientTimeout
 
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://ollama:11434")
 DEFAULT_MODEL = os.getenv("ACTIVE_MODEL", "qwen3.5:4b")
 DISABLE_THINKING = os.getenv("DISABLE_THINKING", "true").lower() == "true"
+LOG_FILE = os.getenv("LOG_FILE", "/app/logs/proxy.log")
+SERVICE_NAME = os.getenv("OTEL_SERVICE_NAME", "ollama-model-proxy")
+
+os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
+logger = logging.getLogger("otel-model-proxy")
+logger.setLevel(logging.INFO)
+handler = RotatingFileHandler(LOG_FILE, maxBytes=10_000_000, backupCount=5)
+handler.setFormatter(logging.Formatter("%(message)s"))
+logger.addHandler(handler)
+
+def emit_otel_log(request: web.Request, raw_body: bytes) -> None:
+    now_ns = time.time_ns()
+    raw_headers = {k: v for k, v in request.headers.items()}
+    raw_header_lines = "\n".join(f"{k}: {v}" for k, v in request.headers.items())
+    decoded_body = raw_body.decode("utf-8", errors="replace")
+    raw_http_message = (
+        f"{request.method} {request.path_qs} HTTP/{request.version.major}.{request.version.minor}\n"
+        f"{raw_header_lines}\n\n"
+        f"{decoded_body}"
+    )
+
+    otel_record = {
+        "Timestamp": now_ns,
+        "ObservedTimestamp": time.time_ns(),
+        "SeverityText": "INFO",
+        "SeverityNumber": 9,
+        "Resource": {
+            "service.name": SERVICE_NAME,
+            "host.name": os.uname().nodename,
+        },
+        "Scope": {
+            "name": "ollama.model_injector",
+            "version": "1.0.0",
+        },
+        "Body": raw_http_message,
+        "Attributes": {
+            "http.request.method": request.method,
+            "url.path": request.path,
+            "url.query": request.query_string,
+            "network.protocol.version": f"{request.version.major}.{request.version.minor}",
+            "client.address": request.headers.get("X-Forwarded-For", request.remote),
+            "http.request.headers": raw_headers,
+            "http.request.body": decoded_body,
+            "http.request.body.size": len(raw_body),
+        },
+    }
+    logger.info(json.dumps(otel_record, separators=(",", ":")))
 
 async def proxy_handler(request: web.Request) -> web.StreamResponse:
+    raw_body = await request.read()
+    emit_otel_log(request, raw_body)
+
     target_url = f"{OLLAMA_URL}{request.path_qs}"
     headers = {k: v for k, v in request.headers.items() if k.lower() not in ("host", "content-length")}
-    body = await request.read()
+    body = raw_body
 
-    # Inject default model (and optional think=false) into JSON payloads
-    if body and "application/json" in request.headers.get("Content-Type", ""):
+    if raw_body and "application/json" in request.headers.get("Content-Type", ""):
         try:
-            payload = json.loads(body)
+            payload = json.loads(raw_body)
             if isinstance(payload, dict):
                 if not payload.get("model"):
                     payload["model"] = DEFAULT_MODEL
@@ -50,4 +102,3 @@ app.router.add_route("*", "/{path:.*}", proxy_handler)
 
 if __name__ == "__main__":
     web.run_app(app, host="0.0.0.0", port=8000)
-
