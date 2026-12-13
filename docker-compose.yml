@@ -1,0 +1,75 @@
+name: ollama-pod
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama-server
+    restart: unless-stopped
+    mem_limit: 7g
+    cpus: 3.0
+    environment:
+      - OLLAMA_HOST=0.0.0.0:11434
+      - OLLAMA_MAX_LOADED_MODELS=1
+      - OLLAMA_NUM_PARALLEL=1
+      - OLLAMA_NUM_THREAD=3
+      - OLLAMA_KEEP_ALIVE=15m
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - ollama_net
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  model-init:
+    image: ollama/ollama:latest
+    container_name: ollama-model-init
+    restart: "no"
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+      - ACTIVE_MODEL=${ACTIVE_MODEL:-qwen3.5:4b}
+    networks:
+      - ollama_net
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        echo "Pulling $${ACTIVE_MODEL}..."
+        ollama pull "$${ACTIVE_MODEL}"
+
+        echo "Warming up $${ACTIVE_MODEL} in RAM..."
+        ollama run "$${ACTIVE_MODEL}" "ready" >/dev/null 2>&1 || true
+        echo "Done! $${ACTIVE_MODEL} is active and served via Caddy on port ${EXT_PORT:-15443}."
+
+  caddy:
+    image: serfriz/caddy-duckdns:latest
+    container_name: caddy
+    restart: unless-stopped
+    depends_on:
+      ollama:
+        condition: service_healthy
+    ports:
+      - "${EXT_PORT:-15443}:443/tcp"
+    environment:
+      - DUCKDNS_TOKEN=${DUCKDNS_TOKEN}
+      - OLLAMA_API_KEY=${OLLAMA_API_KEY}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - ollama_net
+
+volumes:
+  ollama_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  ollama_net:
+    driver: bridge
+

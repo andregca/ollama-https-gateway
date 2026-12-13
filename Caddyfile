@@ -1,0 +1,23 @@
+{
+    auto_https disable_redirects
+}
+
+my-cato-ollama.duckdns.org {
+    tls {
+        dns duckdns {env.DUCKDNS_TOKEN}
+    }
+
+    @unauthorized {
+        not header Authorization "Bearer {env.OLLAMA_API_KEY}"
+    }
+    respond @unauthorized "Unauthorized" 401
+
+    reverse_proxy ollama:11434 {
+        flush_interval -1
+        transport http {
+            read_timeout 1h
+            write_timeout 1h
+        }
+    }
+}
+
