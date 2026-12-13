@@ -12,7 +12,7 @@ my-cato-ollama.duckdns.org {
     }
     respond @unauthorized "Unauthorized" 401
 
-    reverse_proxy ollama:11434 {
+    reverse_proxy model-proxy:8000 {
         flush_interval -1
         transport http {
             read_timeout 1h

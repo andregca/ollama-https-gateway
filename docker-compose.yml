@@ -40,18 +40,35 @@ services:
       - |
         echo "Pulling $${ACTIVE_MODEL}..."
         ollama pull "$${ACTIVE_MODEL}"
-
         echo "Warming up $${ACTIVE_MODEL} in RAM..."
         ollama run "$${ACTIVE_MODEL}" "ready" >/dev/null 2>&1 || true
-        echo "Done! $${ACTIVE_MODEL} is active and served via Caddy on port ${EXT_PORT:-15443}."
+        echo "Done! $${ACTIVE_MODEL} is ready."
+
+  model-proxy:
+    image: python:3.12-alpine
+    container_name: ollama-model-proxy
+    restart: unless-stopped
+    mem_limit: 128m
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      - OLLAMA_URL=http://ollama:11434
+      - ACTIVE_MODEL=${ACTIVE_MODEL:-qwen3.5:4b}
+      - DISABLE_THINKING=true
+    volumes:
+      - ./model_injector.py:/app/model_injector.py:ro
+    working_dir: /app
+    command: ["sh", "-c", "pip install --no-cache-dir -q aiohttp && python model_injector.py"]
+    networks:
+      - ollama_net
 
   caddy:
     image: serfriz/caddy-duckdns:latest
     container_name: caddy
     restart: unless-stopped
     depends_on:
-      ollama:
-        condition: service_healthy
+      - model-proxy
     ports:
       - "${EXT_PORT:-15443}:443/tcp"
     environment:
