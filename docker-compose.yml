@@ -56,6 +56,8 @@ services:
       - OLLAMA_URL=http://ollama:11434
       - ACTIVE_MODEL=${ACTIVE_MODEL:-qwen3.5:4b}
       - DISABLE_THINKING=true
+      - OLLAMA_API_KEY=${OLLAMA_API_KEY}
+      - REDACT_API_KEY=${REDACT_API_KEY:-true}
     volumes:
       - ./model_injector.py:/app/model_injector.py:ro
       - ./logs:/app/logs

@@ -10,6 +10,8 @@ DEFAULT_MODEL = os.getenv("ACTIVE_MODEL", "qwen3.5:4b")
 DISABLE_THINKING = os.getenv("DISABLE_THINKING", "true").lower() == "true"
 LOG_FILE = os.getenv("LOG_FILE", "/app/logs/proxy.log")
 SERVICE_NAME = os.getenv("OTEL_SERVICE_NAME", "ollama-model-proxy")
+OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY", "")
+REDACT_API_KEY = os.getenv("REDACT_API_KEY", "false").lower() in ("1", "true", "yes")
 
 os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
 logger = logging.getLogger("otel-model-proxy")
@@ -18,13 +20,18 @@ handler = RotatingFileHandler(LOG_FILE, maxBytes=10_000_000, backupCount=5)
 handler.setFormatter(logging.Formatter("%(message)s"))
 logger.addHandler(handler)
 
+def redact(text: str) -> str:
+    if REDACT_API_KEY and OLLAMA_API_KEY:
+        return text.replace(OLLAMA_API_KEY, "[REDACTED]")
+    return text
+
 def emit_otel_log(request: web.Request, raw_body: bytes) -> None:
     now_ns = time.time_ns()
-    raw_headers = {k: v for k, v in request.headers.items()}
-    raw_header_lines = "\n".join(f"{k}: {v}" for k, v in request.headers.items())
-    decoded_body = raw_body.decode("utf-8", errors="replace")
+    raw_headers = {k: redact(v) for k, v in request.headers.items()}
+    raw_header_lines = "\n".join(f"{k}: {redact(v)}" for k, v in request.headers.items())
+    decoded_body = redact(raw_body.decode("utf-8", errors="replace"))
     raw_http_message = (
-        f"{request.method} {request.path_qs} HTTP/{request.version.major}.{request.version.minor}\n"
+        f"{request.method} {redact(request.path_qs)} HTTP/{request.version.major}.{request.version.minor}\n"
         f"{raw_header_lines}\n\n"
         f"{decoded_body}"
     )
@@ -45,8 +52,8 @@ def emit_otel_log(request: web.Request, raw_body: bytes) -> None:
         "Body": raw_http_message,
         "Attributes": {
             "http.request.method": request.method,
-            "url.path": request.path,
-            "url.query": request.query_string,
+            "url.path": redact(request.path),
+            "url.query": redact(request.query_string),
             "network.protocol.version": f"{request.version.major}.{request.version.minor}",
             "client.address": request.headers.get("X-Forwarded-For", request.remote),
             "http.request.headers": raw_headers,
@@ -54,7 +61,7 @@ def emit_otel_log(request: web.Request, raw_body: bytes) -> None:
             "http.request.body.size": len(raw_body),
         },
     }
-    logger.info(json.dumps(otel_record, separators=(",", ":")))
+    logger.info(redact(json.dumps(otel_record, separators=(",", ":"))))
 
 async def proxy_handler(request: web.Request) -> web.StreamResponse:
     raw_body = await request.read()
